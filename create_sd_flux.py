@@ -209,7 +209,10 @@ def _fold_shift_factor(vae: AutoencoderKL, source: str) -> AutoencoderKL:
     cfg["use_post_quant_conv"] = True
     cfg["shift_factor"] = None
 
-    new_vae = AutoencoderKL.from_config(cfg).to(dtype=torch.float32)
+    # from_config builds in torch's default dtype (float32), which is what the rest
+    # of this script uses -- an explicit .to(torch.float32) here would be a no-op that
+    # only triggers diffusers' "modules that should be kept in float32" warning.
+    new_vae = AutoencoderKL.from_config(cfg)
     missing, unexpected = new_vae.load_state_dict(vae.state_dict(), strict=False)
     if unexpected:
         raise ValueError(f"Unexpected keys re-loading VAE: {unexpected}")
