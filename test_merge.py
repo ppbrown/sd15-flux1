@@ -10,12 +10,19 @@ OUTFILE = "collie.png"
 
 
 def main() -> int:
-#    device = "cuda" if torch.cuda.is_available() else "cpu"
-    device = "cpu"
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    #device = "cpu"
 
     dtype = torch.float16 if device == "cuda" else torch.float32
 
-    pipe = StableDiffusionPipeline.from_pretrained(MODEL_DIR, torch_dtype=dtype)
+    # safety_checker=None: its NSFW classifier fires on noise, and an untrained
+    # 4->16 channel model produces noise -- we would only ever get a black image.
+    pipe = StableDiffusionPipeline.from_pretrained(
+        MODEL_DIR,
+        torch_dtype=dtype,
+        safety_checker=None,
+        requires_safety_checker=False,
+    )
 
     # Optional: faster / commonly good scheduler choice
     pipe.scheduler = DPMSolverMultistepScheduler.from_config(pipe.scheduler.config)

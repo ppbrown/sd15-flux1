@@ -316,7 +316,15 @@ def main() -> int:
     else:
         print("New channels: zeroed out (inert -- pass --randnew for mean+noise init)")
 
-    pipe = StableDiffusionPipeline.from_pretrained(args.model, torch_dtype=torch.float32)
+    # No safety checker in the output model. It is a CLIP-based NSFW classifier that
+    # false-positives hard on noise -- and a 4->16 channel model returns noise until it
+    # has been trained -- so it would blank out exactly the images we need to look at.
+    pipe = StableDiffusionPipeline.from_pretrained(
+        args.model,
+        torch_dtype=torch.float32,
+        safety_checker=None,
+        requires_safety_checker=False,
+    )
 
     _expand_unet_latent_io(
         pipe.unet, NEW_C, randnew=args.randnew, std_scale=args.noise_std_scale
