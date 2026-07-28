@@ -37,6 +37,7 @@ from diffusers import AutoencoderKL, StableDiffusionPipeline
 NEW_C = 16
 FLUX_VAE = "black-forest-labs/FLUX.1-schnell"
 REPO_ID = "opendiffusionai/sd-flux1"
+VAE_REPO_ID = "opendiffusionai/vae-flux1schnell-sd"
 
 
 def _new_conv_like(conv: nn.Conv2d, *, in_c: int, out_c: int) -> nn.Conv2d:
@@ -132,14 +133,27 @@ def _expand_unet_latent_io(unet, new_c: int, *, randnew: bool, std_scale: float)
 
 
 def _stamp_provenance(
-    pipe, new_c: int, *, repo_id: str, source: str, randnew: bool, std_scale: float
+    pipe,
+    new_c: int,
+    *,
+    repo_id: str,
+    source: str,
+    vae_repo_id: str,
+    vae_source: str,
+    randnew: bool,
+    std_scale: float,
 ) -> None:
     """
-    Record what this model is in the saved UNet config and model_index.json.
+    Record what this model is in the saved UNet/VAE configs and model_index.json.
 
-    This also overwrites the UNet's inherited _name_or_path, which otherwise
-    still points at the local HF cache directory the SD1.5 weights were read
-    from -- not something to ship in a published model.
+    This also overwrites the inherited _name_or_path on both, which otherwise
+    still points at the local HF cache directory the weights were read from --
+    not something to ship in a published model.
+
+    The VAE gets its own repo id rather than the pipeline's: _fold_shift_factor
+    enables quant_conv/post_quant_conv and nulls shift_factor, so the VAE saved
+    here is a derivative that no longer matches its upstream repo, and it is
+    published separately for reuse outside this pipeline.
     """
     init = (
         f"mean of the existing channels + Gaussian noise at {std_scale} of tensor std"
@@ -159,8 +173,10 @@ def _stamp_provenance(
             f"are new. The new channels were initialized to: {init}.",
         ],
     )
+    pipe.vae.register_to_config(_name_or_path=vae_repo_id, _derived_from=vae_source)
     pipe.register_to_config(_name_or_path=repo_id)
     print(f"Provenance: _name_or_path={repo_id}, _derived_from={source}")
+    print(f"Provenance: vae _name_or_path={vae_repo_id}, _derived_from={vae_source}")
 
 
 def _load_vae(ref: str) -> AutoencoderKL:
@@ -290,6 +306,12 @@ def main() -> int:
     ap.add_argument("--vae", default=FLUX_VAE, help="16-channel VAE to swap in (repo id or path)")
     ap.add_argument("--repo-id", default=REPO_ID, help="Repo id to stamp into the saved configs")
     ap.add_argument(
+        "--vae-repo-id",
+        default=VAE_REPO_ID,
+        help="Repo id to stamp into the saved VAE config (it is a derivative of --vae, "
+             "so it does not carry the upstream id)",
+    )
+    ap.add_argument(
         "--randnew",
         action="store_true",
         help="Initialize new UNet channels to the mean of existing channels + noise "
@@ -334,6 +356,8 @@ def main() -> int:
         pipe, NEW_C,
         repo_id=args.repo_id,
         source=args.model,
+        vae_repo_id=args.vae_repo_id,
+        vae_source=args.vae,
         randnew=args.randnew,
         std_scale=args.noise_std_scale,
     )
