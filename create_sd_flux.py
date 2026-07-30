@@ -20,7 +20,9 @@ Follows the plan in README.md:
 
   Step 3  Swap the SD1.5 f8c4 VAE for the FLUX.1 f8c16 VAE
 
-  Step 4  Save a normal diffusers pipeline directory; test with test_merge.py
+  Step 4  Swap SD1.5's 77-token CLIP for LongCLIP's 248-token text encoder
+
+  Step 5  Save a normal diffusers pipeline directory; test with test_merge.py
 
 Test load:
   pipe = StableDiffusionPipeline.from_pretrained(OUTDIR, torch_dtype=torch.float16).to("cuda")
@@ -32,10 +34,12 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 from diffusers import AutoencoderKL, StableDiffusionPipeline
+from transformers import CLIPTextModel, CLIPTokenizer
 
 
 NEW_C = 16
 FLUX_VAE = "black-forest-labs/FLUX.1-schnell"
+LONG_CLIP = "zer0int/LongCLIP-GmP-ViT-L-14"
 REPO_ID = "opendiffusionai/sd-flux1"
 VAE_REPO_ID = "opendiffusionai/vae-flux1schnell-sd"
 
@@ -297,6 +301,44 @@ def _swap_vae(pipe, vae_ref: str, new_c: int, *, fold_shift: bool) -> None:
     )
 
 
+def _swap_text_encoder(pipe, clip_ref: str) -> None:
+    """
+    Swap SD1.5's 77-token CLIP for LongCLIP's 248-token one.
+
+    Both are ViT-L/14 text towers with hidden_size 768, so the UNet's cross-attention
+    layers accept the new embeddings unchanged -- only the sequence length grows.
+
+    The tokenizer is the half that actually has to be kept in step. StableDiffusionPipeline
+    pads and truncates prompts to tokenizer.model_max_length, so a tokenizer still reporting
+    77 would silently cut every prompt at 77 tokens and the longer encoder would buy nothing.
+    We therefore drive model_max_length off the encoder's own position-embedding count rather
+    than trusting whatever the tokenizer config happens to ship with.
+    """
+    print("Loading LONG CLIP")
+    text_encoder = CLIPTextModel.from_pretrained(clip_ref, torch_dtype=torch.float32)
+    tokenizer = CLIPTokenizer.from_pretrained(clip_ref)
+
+    want_dim = int(pipe.unet.config.cross_attention_dim)
+    got_dim = int(text_encoder.config.hidden_size)
+    if got_dim != want_dim:
+        raise ValueError(
+            f"Text encoder at {clip_ref} has hidden_size {got_dim}, but this UNet's "
+            f"cross-attention expects {want_dim}"
+        )
+
+    old_ctx = int(pipe.tokenizer.model_max_length)
+    new_ctx = int(text_encoder.config.max_position_embeddings)
+    if int(tokenizer.model_max_length) != new_ctx:
+        print(f"Tokenizer model_max_length: {tokenizer.model_max_length} -> {new_ctx}")
+        tokenizer.model_max_length = new_ctx
+
+    pipe.register_modules(text_encoder=text_encoder, tokenizer=tokenizer)
+    print(
+        f"Text encoder: swapped in {clip_ref} "
+        f"(context {old_ctx}->{new_ctx} tokens, hidden_size {got_dim})"
+    )
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="Widen the SD1.5 UNet to 16 latent channels and fit it with the FLUX.1 VAE."
@@ -304,6 +346,11 @@ def main() -> int:
     ap.add_argument("--model", default="runwayml/stable-diffusion-v1-5", help="Repo id or local path")
     ap.add_argument("--out", default="merged-model", help="Output directory for modified pipeline")
     ap.add_argument("--vae", default=FLUX_VAE, help="16-channel VAE to swap in (repo id or path)")
+    ap.add_argument(
+        "--text-encoder",
+        default=LONG_CLIP,
+        help="Long-context CLIP text encoder to swap in (repo id or path)",
+    )
     ap.add_argument("--repo-id", default=REPO_ID, help="Repo id to stamp into the saved configs")
     ap.add_argument(
         "--vae-repo-id",
@@ -352,6 +399,7 @@ def main() -> int:
         pipe.unet, NEW_C, randnew=args.randnew, std_scale=args.noise_std_scale
     )
     _swap_vae(pipe, args.vae, NEW_C, fold_shift=not args.no_shift_fold)
+    _swap_text_encoder(pipe, args.text_encoder)
     _stamp_provenance(
         pipe, NEW_C,
         repo_id=args.repo_id,
